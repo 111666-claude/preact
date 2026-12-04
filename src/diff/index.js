@@ -98,7 +98,8 @@ export function diff(
 	if ((tmp = options._diff)) tmp(newVNode);
 
 	outer: if (typeof newType == 'function') {
-		let oldCommitQueueLength = commitQueue.length;
+		let oldCommitQueueLength = commitQueue.length,
+			oldRefQueueLength = refQueue.length;
 		try {
 			let c,
 				oldProps,
@@ -356,11 +357,13 @@ export function diff(
 			// that have been invalidated by us
 			// intercepting the error.
 			commitQueue.length = oldCommitQueueLength;
+			// Refs queued by the aborted traversal are re-queued on retry.
+			refQueue.length = oldRefQueueLength;
 			newVNode._original = NULL;
 			// if hydrating or creating initial tree, bailout preserves DOM:
 			if (isHydrating || excessDomChildren) {
 				if (e && e.then) {
-					let startMarker, end;
+					let startMarker, end, keep;
 
 					// isHydrating is MODE_HYDRATE or falsy
 					newVNode._flags |= MODE_SUSPENDED | isHydrating;
@@ -375,39 +378,81 @@ export function diff(
 							i--;
 						}
 
-						// Keep what this component would have claimed: its whole
-						// streamed range (all of it when unclosed), or else the first
-						// node that isn't a comment.
-						for (; i < excessDomChildren.length; i++) {
-							if ((child = excessDomChildren[i])) {
-								excessDomChildren[i] = NULL;
-								if (startMarker) {
-									if (child == end) break;
-								} else if (child.nodeType != 8) {
-									break;
-								} else if (child.data.startsWith('$s')) {
-									end = rangeEnd((startMarker = child));
+						// A streamed range (`$s` marker) belongs to this component
+						// outright, including one it kept on a previous suspend that the
+						// resume scan no longer lists. It is always kept.
+						const excess = newVNode._component._excess;
+						const ownedRange =
+							(excess && excess.nodeType == 8) ||
+							excessDomChildren.some(
+								node => node && node.nodeType == 8 && node.data.startsWith('$s')
+							);
+
+						// A null entry before the cursor marks a node an earlier sibling
+						// already claimed, so this boundary has preceding server content.
+						// Only the first, unmarked boundary with a sibling rendered after
+						// it outside its boundary has none; it rebuilds its subtree on
+						// retry instead of stealing the node that sibling still mounts.
+						let preceded = false;
+						for (let j = 0; j < i; j++) {
+							if (excessDomChildren[j] == NULL) {
+								preceded = true;
+								break;
+							}
+						}
+
+						keep = ownedRange || preceded || !hasLaterSibling(newVNode);
+
+						if (keep) {
+							// Keep what this component would have claimed: its whole
+							// streamed range (all of it when unclosed), or else the first
+							// node that isn't a comment.
+							for (; i < excessDomChildren.length; i++) {
+								if ((child = excessDomChildren[i])) {
+									excessDomChildren[i] = NULL;
+									if (startMarker) {
+										if (child == end) break;
+									} else if (child.nodeType != 8) {
+										break;
+									} else if (child.data.startsWith('$s')) {
+										end = rangeEnd((startMarker = child));
+									}
 								}
+							}
+
+							// Re-suspending into a range the resume scan trimmed down to its
+							// content: reclaim the stored opening marker.
+							if (!startMarker && ownedRange) {
+								startMarker = excess;
+								end = rangeEnd(startMarker);
 							}
 						}
 					}
 
-					if (!startMarker) {
+					if (startMarker) {
+						// Preserve the original range when re-suspending.
+						startMarker =
+							newVNode._component._excess ||
+							(newVNode._component._excess = startMarker);
+						// Insert before the range; continue diffing after it.
+						if ((tmp = rangeEnd(startMarker))) {
+							newVNode._dom = startMarker;
+							oldDom = tmp;
+						} else newVNode._dom = oldDom;
+						oldDom = oldDom && oldDom.nextSibling;
+					} else if (keep) {
 						while (oldDom && oldDom.nodeType == 8 && oldDom.nextSibling) {
 							oldDom = oldDom.nextSibling;
 						}
-						startMarker = oldDom;
+						newVNode._component._excess = oldDom;
+						newVNode._dom = oldDom;
+						oldDom = oldDom && oldDom.nextSibling;
+					} else {
+						// No DOM of its own: leave the cursor at the first node a
+						// later sibling still has to hydrate, and rebuild this
+						// subtree from scratch when the boundary retries.
+						newVNode._dom = NULL;
 					}
-					// Preserve the original range when re-suspending.
-					startMarker =
-						newVNode._component._excess ||
-						(newVNode._component._excess = startMarker);
-					// Insert before the range; continue diffing after it.
-					if ((tmp = rangeEnd(startMarker))) {
-						newVNode._dom = startMarker;
-						oldDom = tmp;
-					} else newVNode._dom = oldDom;
-					oldDom = oldDom && oldDom.nextSibling;
 				} else if (excessDomChildren) {
 					excessDomChildren.some(removeNode);
 				}
@@ -472,6 +517,35 @@ function markAsForce(vnode) {
 		if (vnode._component) vnode._component._bits |= COMPONENT_FORCE;
 		if (vnode._children) vnode._children.some(markAsForce);
 	}
+}
+
+/**
+ * Whether a vnode has a competing sibling rendered after it outside its
+ * Suspense boundary. Siblings rendered together inside one boundary share the
+ * server DOM the throwing component would claim, so they don't compete: a node
+ * kept for one is mounted by the other only once. A sibling outside the
+ * boundary (a later child of the host element or of a higher component,
+ * including across transparent Fragment wrappers) mounts it independently and
+ * would double it while suspended.
+ * @param {VNode} vnode
+ * @returns {boolean}
+ */
+function hasLaterSibling(vnode) {
+	// Locate the enclosing Suspense boundary.
+	let level = vnode;
+	while (level && !(level._component && level._component._childDidSuspend)) {
+		level = level._parent;
+	}
+	// Climb past it; a later slot at any ancestor level is an independent
+	// sibling. Each level's `_index` is the slot of the subtree containing it.
+	for (let index = level && level._index; (level = level && level._parent); ) {
+		const siblings = level._children;
+		if (siblings && siblings.some((sibling, i) => i > index && sibling)) {
+			return true;
+		}
+		index = level._index;
+	}
+	return false;
 }
 
 /**

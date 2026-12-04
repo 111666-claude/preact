@@ -2450,3 +2450,168 @@ describe('suspense hydration owning a streamed range', () => {
 		expect(scratch.innerHTML).to.equal('<main></main>');
 	});
 });
+
+describe('suspense hydration with an unmarked boundary followed by a sibling', () => {
+	/** @type {HTMLDivElement} */
+	let scratch, rerender;
+
+	beforeEach(() => {
+		scratch = setupScratch();
+		rerender = setupRerender();
+	});
+
+	afterEach(() => {
+		teardown(scratch);
+	});
+
+	it('does not double the following node while the boundary is suspended', () => {
+		scratch.innerHTML = '<main><p>next</p></main>';
+		const [Lazy] = createLazy();
+
+		hydrate(
+			<main>
+				<Suspense fallback={<p>loading</p>}>
+					<Lazy />
+				</Suspense>
+				<p>next</p>
+			</main>,
+			scratch
+		);
+		rerender();
+
+		// The boundary owns no server node of its own, so the sibling's node is
+		// hydrated once instead of being claimed by the boundary and remounted.
+		expect(scratch.innerHTML).to.equal('<main><p>next</p></main>');
+		expect(scratch.querySelectorAll('p')).to.have.length(1);
+	});
+
+	it('does not double a text sibling while the boundary is suspended', () => {
+		scratch.innerHTML = '<main>tail</main>';
+		const [Lazy] = createLazy();
+
+		hydrate(
+			<main>
+				<Suspense fallback={null}>
+					<Lazy />
+				</Suspense>
+				tail
+			</main>,
+			scratch
+		);
+		rerender();
+
+		expect(scratch.innerHTML).to.equal('<main>tail</main>');
+	});
+
+	it('rebuilds its own content on retry without duplicating the sibling', async () => {
+		scratch.innerHTML = '<main><p>a</p><p>next</p></main>';
+		const [Lazy, resolve] = createLazy();
+
+		hydrate(
+			<main>
+				<Suspense fallback={null}>
+					<Lazy />
+				</Suspense>
+				<p>next</p>
+			</main>,
+			scratch
+		);
+		rerender();
+		// While suspended the first-child boundary owns no node yet, so the
+		// sibling is hydrated once. Its content is rebuilt on resolve rather
+		// than kept and doubled.
+		expect(scratch.querySelectorAll('p')).to.have.length(1);
+
+		await resolve(() => <p>a</p>);
+		rerender();
+		expect(scratch.innerHTML).to.equal('<main><p>a</p><p>next</p></main>');
+	});
+
+	it('rebuilds on retry into the slot before an existing sibling', async () => {
+		scratch.innerHTML = '<main><p>next</p></main>';
+		const [Lazy, resolve] = createLazy();
+
+		hydrate(
+			<main>
+				<Suspense fallback={<p>loading</p>}>
+					<Lazy />
+				</Suspense>
+				<p>next</p>
+			</main>,
+			scratch
+		);
+		rerender();
+		expect(scratch.querySelectorAll('p')).to.have.length(1);
+
+		await resolve(() => <p>a</p>);
+		rerender();
+
+		expect(scratch.innerHTML).to.equal('<main><p>a</p><p>next</p></main>');
+		expect(scratch.querySelectorAll('p')).to.have.length(2);
+	});
+
+	it('leaves no orphaned node when unmounted before it resolves', async () => {
+		scratch.innerHTML = '<main><p>next</p></main>';
+		const [Lazy, resolve] = createLazy();
+		let setShow;
+		function App() {
+			const [show, set] = useState(true);
+			setShow = set;
+			return (
+				<main>
+					{show && (
+						<Suspense fallback={null}>
+							<Lazy />
+						</Suspense>
+					)}
+					<p>next</p>
+				</main>
+			);
+		}
+
+		hydrate(<App />, scratch);
+		rerender();
+		setShow(false);
+		rerender();
+		expect(scratch.innerHTML).to.equal('<main><p>next</p></main>');
+
+		await resolve(() => <p>a</p>);
+		rerender();
+		expect(scratch.innerHTML).to.equal('<main><p>next</p></main>');
+		expect(scratch.querySelectorAll('p')).to.have.length(1);
+	});
+
+	it('stays consistent through repeated cancel and remount cycles', async () => {
+		scratch.innerHTML = '<main><p>next</p></main>';
+		const [Lazy, resolve] = createLazy();
+		let setShow;
+		function App() {
+			const [show, set] = useState(true);
+			setShow = set;
+			return (
+				<main>
+					{show && (
+						<Suspense fallback={null}>
+							<Lazy />
+						</Suspense>
+					)}
+					<p>next</p>
+				</main>
+			);
+		}
+
+		hydrate(<App />, scratch);
+		rerender();
+		for (let k = 0; k < 3; k++) {
+			setShow(false);
+			rerender();
+			setShow(true);
+			rerender();
+			expect(scratch.querySelectorAll('p')).to.have.length(1);
+		}
+
+		await resolve(() => <p>a</p>);
+		rerender();
+		expect(scratch.innerHTML).to.equal('<main><p>a</p><p>next</p></main>');
+	});
+});
