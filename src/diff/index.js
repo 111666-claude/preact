@@ -771,7 +771,17 @@ export function unmount(vnode, parentVNode, skipRemove) {
 	let r, end, nodes;
 	if (options.unmount) options.unmount(vnode);
 
-	if ((r = vnode.ref) && (!r.current || r.current == vnode._dom)) {
+	// A ref can hold the DOM node (DOM refs and function refs that store the
+	// node) or the component instance (object/function refs on class
+	// components). Detach only while it still points at this vnode's own
+	// target, so a ref that moved to a sibling is left alone. The error hook
+	// receives `parentVNode`, matching the established unmount ref routing:
+	// the component that rendered the ref's target is skipped and the nearest
+	// ancestor boundary handles a failure.
+	if (
+		(r = vnode.ref) &&
+		(!r.current || r.current == vnode._dom || r.current == vnode._component)
+	) {
 		applyRef(r, NULL, parentVNode, vnode);
 	}
 
