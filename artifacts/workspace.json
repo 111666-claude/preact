@@ -1,0 +1,18 @@
+{
+  "root": "/home/codex/feedback/uid1160",
+  "B": "/home/codex/feedback/uid1160",
+  "sha": "05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "preactjs",
+    "repo": "preact",
+    "sha": "05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295"
+  },
+  "fork": {
+    "owner": "111666-claude",
+    "repo": "preact",
+    "cloneUrl": "https://github.com/111666-claude/preact.git"
+  },
+  "baselineRef": "refs/heads/feedback-baseline/05d9e9bfbf89fd0e9d2121f7b8eb92982fcc1295",
+  "at": "2026-12-04T22:04:07.770Z"
+}
