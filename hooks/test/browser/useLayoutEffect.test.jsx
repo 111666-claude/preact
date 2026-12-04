@@ -543,4 +543,162 @@ describe('useLayoutEffect', () => {
 			'bar effect: <p>Bar</p>'
 		]);
 	});
+
+	// A layout effect can synchronously unmount components that are still
+	// waiting in the same commit queue. Their queued effects must not attach
+	// to the destroyed instances, and their cleanups must run exactly once.
+	it('should not attach pending effects of a component unmounted mid-commit', () => {
+		const bEffect = vi.fn();
+		const bCleanup = vi.fn();
+		let appStep;
+
+		function A({ step }) {
+			useLayoutEffect(() => {
+				if (step === 1) render(null, scratch);
+			}, [step]);
+			return <p>A{step}</p>;
+		}
+
+		function B({ step }) {
+			const [s, setS] = useState(0);
+			useLayoutEffect(() => {
+				bEffect();
+				return () => {
+					bCleanup();
+					// Dispatches to a destroyed instance are rejected.
+					setS(1);
+				};
+			}, [step]);
+			return <p>B{s}</p>;
+		}
+
+		function App() {
+			const [step, setStep] = useState(0);
+			appStep = setStep;
+			return (
+				<Fragment>
+					<A step={step} />
+					<B step={step} />
+				</Fragment>
+			);
+		}
+
+		render(<App />, scratch);
+		expect(bEffect).toHaveBeenCalledTimes(1);
+
+		act(() => appStep(1));
+
+		expect(bCleanup).toHaveBeenCalledTimes(1);
+		expect(bEffect).toHaveBeenCalledTimes(1);
+		expect(scratch.innerHTML).to.equal('');
+	});
+
+	it('should isolate cleanup errors when unmounting mid-commit', () => {
+		const cCleanup = vi.fn();
+		const errors = [];
+
+		function A({ step }) {
+			useLayoutEffect(() => {
+				if (step === 1) render(null, scratch);
+			}, [step]);
+			return <p>A{step}</p>;
+		}
+
+		function B() {
+			useLayoutEffect(
+				() => () => {
+					throw new Error('cleanup boom');
+				},
+				[]
+			);
+			return <p>B</p>;
+		}
+
+		function C() {
+			useLayoutEffect(() => cCleanup, []);
+			return <p>C</p>;
+		}
+
+		let app;
+		class App extends Component {
+			constructor(props) {
+				super(props);
+				app = this;
+				this.state = { step: 0 };
+			}
+
+			componentDidCatch(err) {
+				errors.push(err);
+				this.forceUpdate();
+			}
+
+			render(props, state) {
+				return (
+					<Fragment>
+						<A step={state.step} />
+						<B />
+						<C />
+					</Fragment>
+				);
+			}
+		}
+
+		render(<App />, scratch);
+
+		act(() => app.setState({ step: 1 }));
+
+		// The throwing cleanup neither escaped nor stopped the other
+		// components' cleanups; the boundary observed the error.
+		expect(errors).to.have.length(1);
+		expect(errors[0].message).to.equal('cleanup boom');
+		expect(cCleanup).toHaveBeenCalledTimes(1);
+		expect(scratch.innerHTML).to.equal('');
+	});
+
+	it('should still apply cleanup dispatches to mounted components', () => {
+		let setB, setShow;
+
+		function A() {
+			useLayoutEffect(() => () => setB('updated'), []);
+			return <p>A</p>;
+		}
+
+		function B() {
+			const [label, setLabel] = useState('initial');
+			setB = setLabel;
+			return <p>{label}</p>;
+		}
+
+		function App() {
+			const [show, setShow_] = useState(true);
+			setShow = setShow_;
+			return (
+				<Fragment>
+					{show && <A />}
+					<B />
+				</Fragment>
+			);
+		}
+
+		render(<App />, scratch);
+		act(() => setShow(false));
+
+		expect(scratch.innerHTML).to.equal('<p>updated</p>');
+	});
+
+	it('should ignore setState dispatched after unmount', () => {
+		let setS;
+
+		function Comp() {
+			const [s, setState] = useState(0);
+			setS = setState;
+			return <p>{s}</p>;
+		}
+
+		render(<Comp />, scratch);
+		render(null, scratch);
+
+		expect(() => act(() => setS(1))).not.toThrow();
+		expect(scratch.innerHTML).to.equal('');
+	});
 });

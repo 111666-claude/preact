@@ -95,7 +95,10 @@ options._commit = (vnode, commitQueue) => {
 		try {
 			component._renderCallbacks.some(invokeCleanup);
 			component._renderCallbacks = component._renderCallbacks.filter(cb =>
-				cb._value ? invokeEffect(cb) : true
+				// A component unmounted during this commit has its hooks
+				// detached; its queued effects must not attach to the
+				// destroyed instance, so they are dropped instead of invoked.
+				cb._value ? component.__hooks && invokeEffect(cb) : true
 			);
 		} catch (e) {
 			// Only this component skips its remaining effects, commitRoot rethrows
@@ -116,9 +119,15 @@ options.unmount = vnode => {
 	if (oldBeforeUnmount) oldBeforeUnmount(vnode);
 
 	const c = vnode._component;
-	if (c && c.__hooks) {
+	const hooks = c && c.__hooks;
+	if (hooks) {
+		// Detach the hooks before cleaning up: this invalidates the hook
+		// generation of the instance, so a cleanup that dispatches a state
+		// update cannot write to the destroyed instance, and a commit still
+		// holding its queued effects will not attach them.
+		c.__hooks = undefined;
 		let hasErrored, errorParent;
-		c.__hooks._list.some(s => {
+		hooks._list.some(s => {
 			try {
 				// Layout cleanups have to run before the new DOM is in place, so
 				// they stay in the commit phase (see #1886). Passive cleanups run
@@ -144,7 +153,6 @@ options.unmount = vnode => {
 				hasErrored = e;
 			}
 		});
-		c.__hooks = undefined;
 		if (hasErrored) options._catchError(hasErrored, c._vnode);
 	}
 };
@@ -199,10 +207,17 @@ export function useReducer(reducer, initialState, init) {
 	const hookState = getHookState(2);
 	hookState._reducer = reducer;
 	if (!hookState._component) {
+		// The hooks object acts as the instance's hook generation: unmounting
+		// detaches it, which invalidates every dispatch created before.
+		const hooks = currentComponent.__hooks;
 		hookState._value = [
 			!init ? invokeOrReturn(undefined, initialState) : init(initialState),
 
 			action => {
+				// Reject state commits to a destroyed instance, e.g. a
+				// dispatch from an effect cleanup running during unmount.
+				if (hookState._component.__hooks !== hooks) return;
+
 				const currentValue = (hookState._nextValue || hookState._value)[0];
 				const nextValue = hookState._reducer(currentValue, action);
 
