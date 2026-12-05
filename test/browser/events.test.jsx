@@ -196,6 +196,109 @@ describe('event handling', () => {
 		expect(onAncestorClick).toHaveBeenCalledOnce();
 	});
 
+	it('should treat a re-dispatched event object as a new dispatch', () => {
+		const ancestor = vi.fn();
+		render(
+			<div>
+				<button onClick={() => {}}>Click me</button>
+			</div>,
+			scratch
+		);
+		const button = scratch.querySelector('button');
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+		button.dispatchEvent(event);
+
+		render(
+			<div onClick={ancestor}>
+				<button onClick={() => {}}>Click me</button>
+			</div>,
+			scratch
+		);
+
+		button.dispatchEvent(event);
+		expect(ancestor).toHaveBeenCalledOnce();
+	});
+
+	it('should reach handlers added on reused list nodes when an event object is re-dispatched', () => {
+		const first = vi.fn();
+		const second = vi.fn();
+		const App = ({ handler }) => (
+			<ul onClick={() => {}}>
+				<li onClick={handler}>one</li>
+			</ul>
+		);
+
+		render(<App handler={null} />, scratch);
+		const li = scratch.querySelector('li');
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+		li.dispatchEvent(event);
+		expect(first).not.toHaveBeenCalled();
+
+		render(<App handler={second} />, scratch);
+		li.dispatchEvent(event);
+		expect(second).toHaveBeenCalledOnce();
+	});
+
+	it('should not let a stopped dispatch affect re-dispatch on a sibling subtree', () => {
+		let shouldStop = true;
+		const capture = vi.fn(e => {
+			if (shouldStop) e.stopPropagation();
+		});
+		const onSiblingClick = vi.fn();
+		const App = ({ onSibling }) => (
+			<div onClickCapture={capture}>
+				<button id="origin" onClick={() => {}}>
+					origin
+				</button>
+				<button id="sibling" onClick={onSibling}>
+					sibling
+				</button>
+			</div>
+		);
+
+		render(<App onSibling={null} />, scratch);
+		const origin = scratch.querySelector('#origin');
+		const sibling = scratch.querySelector('#sibling');
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+
+		origin.dispatchEvent(event);
+		expect(capture).toHaveBeenCalledOnce();
+
+		shouldStop = false;
+		render(<App onSibling={onSiblingClick} />, scratch);
+		sibling.dispatchEvent(event);
+		expect(onSiblingClick).toHaveBeenCalledOnce();
+	});
+
+	it('should clear a dispatch stamp once the dispatch unwinds', async () => {
+		const ancestor = vi.fn();
+		const onButtonClick = () => {
+			render(
+				<div onClick={ancestor}>
+					<button onClick={onButtonClick}>Click me</button>
+				</div>,
+				scratch
+			);
+		};
+
+		render(
+			<div>
+				<button onClick={onButtonClick}>Click me</button>
+			</div>,
+			scratch
+		);
+		const button = scratch.querySelector('button');
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+
+		button.dispatchEvent(event);
+		expect(ancestor).not.toHaveBeenCalled();
+
+		await Promise.resolve();
+
+		button.dispatchEvent(event);
+		expect(ancestor).toHaveBeenCalledOnce();
+	});
+
 	it('should preserve an ancestor timestamp when a shared handler is attached to a sibling', () => {
 		const shared = vi.fn();
 		const onButtonClick = () => {

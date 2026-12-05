@@ -30,6 +30,31 @@ const CAPTURE_REGEX = /(PointerCapture)$|Capture$/i;
 // per second for over 280 years before the value reaches Number.MAX_SAFE_INTEGER (2**53 - 1).
 let eventClock = 0;
 
+// Events that were stamped by the proxy below and whose dispatch may still be
+// in flight. A stamp is only meaningful for the dispatch it was written in:
+// once that dispatch ends (`eventPhase` returns to `NONE`, which the browser
+// guarantees even when propagation is stopped early) the stamp must not skip
+// listeners of a later dispatch of the same event object, which synthetic
+// events are free to be re-used for.
+let dispatchedEvents = [];
+
+/**
+ * Clear the stamps of events whose dispatch has completed and forget them, so
+ * a stamp never outlives its dispatch. Events still being dispatched keep
+ * their stamp: `eventPhase` stays non-zero for the whole dispatch, also
+ * between listeners while a real event bubbles.
+ */
+function pruneDispatchedEvents() {
+	let i = 0,
+		j = 0;
+	for (; j < dispatchedEvents.length; j++) {
+		let e = dispatchedEvents[j];
+		if (e.eventPhase) dispatchedEvents[i++] = e;
+		else e[EVENT_DISPATCHED] = NULL;
+	}
+	dispatchedEvents.length = i;
+}
+
 /**
  * Set a property value on a DOM node
  * @param {import('../internal').PreactElement} dom The DOM node to modify
@@ -78,6 +103,11 @@ export function setProperty(dom, name, value, oldValue, namespace) {
 		if (!value || typeof oldValue != 'function') {
 			const proxy =
 				eventProxies[name] || (eventProxies[name] = createEventProxy(name));
+			// `_attached` only moves forward here, marking a new listener
+			// generation, so this is also the place to retire the stamps of
+			// completed dispatches: they must not skip this newer generation
+			// when their event object gets re-dispatched.
+			pruneDispatchedEvents();
 			// The attach time belongs to the listener, not to the handler: one
 			// function can back several listeners that were attached at different
 			// times.
@@ -157,7 +187,26 @@ function createEventProxy(name) {
 		if (eventHandler) {
 			eventHandler = eventHandler[name];
 			if (e[EVENT_DISPATCHED] == NULL) {
+				// This dispatch reaches a Preact listener for the first time.
+				// Retire the stamps of completed dispatches before writing ours.
+				pruneDispatchedEvents();
 				e[EVENT_DISPATCHED] = eventClock++;
+				dispatchedEvents.push(e);
+
+				// When an event is dispatched synchronously from JS, no Preact
+				// code may run between this dispatch and a re-dispatch of the
+				// same event object. Clear the stamp once the current task
+				// unwinds so the next dispatch starts clean, and forget the
+				// event so it (and the tree it targeted) can be collected. For
+				// browser-dispatched events this can run between listeners,
+				// while the dispatch is still ongoing, and then does nothing.
+				queueMicrotask(() => {
+					if (!e.eventPhase) {
+						e[EVENT_DISPATCHED] = NULL;
+						let i = dispatchedEvents.indexOf(e);
+						if (i > -1) dispatchedEvents.splice(i, 1);
+					}
+				});
 
 				// When `e[EVENT_DISPATCHED]` is smaller than the time when the targeted event
 				// listener was attached we know we have bubbled up to an element that was added
